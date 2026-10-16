@@ -1,6 +1,6 @@
 ---
-title: Self-hosted Git providers
-description: Connect a self-hosted Forgejo, Gitea, or GitLab instance per workspace so pull/merge requests that carry an issue identifier in their branch name or title, or after a closing keyword in the body, auto-attach to that issue, move it to the workspace's chosen status when they merge, and show CI status.
+title: Git providers
+description: Connect a self-hosted Forgejo, Gitea, or GitLab instance, or Bitbucket Cloud, per workspace so pull/merge requests that carry an issue identifier in their branch name or title, or after a closing keyword in the body, auto-attach to that issue, move it to the workspace's chosen status when they merge, and show CI status.
 ---
 
 import { Callout } from "fumadocs-ui/components/callout";
@@ -8,15 +8,15 @@ import { Step, Steps } from "fumadocs-ui/components/steps";
 import { Tab, Tabs } from "fumadocs-ui/components/tabs";
 
 <Callout type="warn">
-**Self-hosted Multica only.** This integration is available only when you run Multica yourself; it is not offered on Multica Cloud. You usually self-host Multica so it can reach a Git instance on your own network. The server must enable `MULTICA_VCS_INTEGRATION_ENABLED=true` and set `MULTICA_VCS_SECRET_KEY`; otherwise the row does not appear in **Settings → Code**.
+**Self-hosted Multica only.** This integration is available only when you run Multica yourself; it is not offered on Multica Cloud. You usually self-host Multica so it can reach a Git instance on your own network. Bitbucket Cloud works too, as long as it can reach your Multica's public webhook URL. The server must enable `MULTICA_VCS_INTEGRATION_ENABLED=true` and set `MULTICA_VCS_SECRET_KEY`; otherwise the row does not appear in **Settings → Code**.
 </Callout>
 
-Multica connects to a self-hosted Git provider per workspace: Forgejo, Gitea, or GitLab. Once connected, any pull request (GitLab: merge request) whose branch name or title contains an issue identifier (for example `MUL-123`), or whose body names one after a closing keyword (`Closes MUL-123`), is auto-linked to that [issue](/issues) and appears under **Pull requests** in the issue sidebar. When every PR linked to the issue is merged, the issue moves to the status the workspace chose (**Done** by default). CI for the head commit shows as a checks bar on the card.
+Multica connects to a Git provider per workspace: self-hosted Forgejo, Gitea, or GitLab, or Bitbucket Cloud. Once connected, any pull request (GitLab: merge request) whose branch name or title contains an issue identifier (for example `MUL-123`) or the Jira key of an issue mirrored from [Jira](#jira-keys) (for example `BA-1688`), or whose body names one after a closing keyword (`Closes MUL-123`), is auto-linked to that [issue](/issues) and appears under **Pull requests** in the issue sidebar. When every PR linked to the issue is merged, the issue moves to the status the workspace chose (**Done** by default). CI for the head commit shows as a checks bar on the card.
 
 These providers run alongside GitHub, and a workspace can connect several of them.
 
 <Callout type="info">
-Unlike GitHub, these providers have no App model. Each workspace stores its own instance URL plus an access token, and registers a webhook on its repository or organisation. The token and webhook secret are encrypted at rest.
+Unlike GitHub, these providers have no App model. Each workspace stores its own instance URL plus an access token (for Bitbucket Cloud, an Atlassian account email plus an API token), and registers a webhook on its repository or organisation. The token and webhook secret are encrypted at rest.
 </Callout>
 
 ## Prerequisites (server)
@@ -51,12 +51,13 @@ Create an access token in your provider with read access to the repositories you
 
 - **Forgejo / Gitea**: Settings → Applications.
 - **GitLab**: a personal (or group/project) access token with the `read_api` scope.
+- **Bitbucket Cloud**: an Atlassian API token (id.atlassian.com → Security → API tokens) with the `read:user:bitbucket` scope. Bitbucket no longer accepts app passwords.
 </Step>
 <Step>
 In Multica, open **Settings → Code**, then click **Connect** in the **Self-hosted Git** row.
 </Step>
 <Step>
-Choose the **provider**, enter the instance URL (for example `https://forgejo.example.com`) and the access token, then **Connect**. Multica validates the token against the instance before saving.
+Choose the **provider**, enter the instance URL (for example `https://forgejo.example.com`) and the access token, then **Connect**. For **Bitbucket Cloud**, enter the Atlassian account email instead of an instance URL; one connection covers every repository its webhook is added to. Multica validates the token against the instance before saving.
 </Step>
 <Step>
 Copy the **webhook URL** and **webhook secret** shown after connecting.
@@ -77,7 +78,7 @@ Multica has no option to skip certificate verification, because the connect requ
 
 Register it on the repository, or on the organisation or group to cover every repository.
 
-<Tabs items={["Forgejo / Gitea", "GitLab"]}>
+<Tabs items={["Forgejo / Gitea", "GitLab", "Bitbucket Cloud"]}>
 <Tab value="Forgejo / Gitea" id="forgejo-gitea">
 
 Settings → Webhooks → Add Webhook → Forgejo/Gitea:
@@ -97,6 +98,15 @@ Settings → Webhooks:
 - **Triggers**: enable **Merge request events**, and **Pipeline events** to mirror CI.
 
 </Tab>
+<Tab value="Bitbucket Cloud" id="bitbucket-cloud">
+
+Repository settings → Webhooks → Add webhook (needs repository admin rights), on each repository:
+
+- **URL**: the webhook URL.
+- **Secret**: the webhook secret (used to verify the `X-Hub-Signature` HMAC).
+- **Triggers**: under **Pull request**, select **Created**, **Updated**, **Merged**, and **Declined**; under **Repository**, select **Build status created** and **Build status updated** to mirror CI.
+
+</Tab>
 </Tabs>
 
 GitLab also supports an instance-wide **System Hook** under the administrator area. Use the same URL and secret token, and enable **Merge request events**. Multica accepts its MR events only for repositories listed under this workspace's **Settings → Code → Repositories**, on the connected GitLab instance, and readable by the connected access token; unrelated or unauthorized system events are ignored. Repository entries may use HTTPS or SSH clone URLs. This avoids creating a hook in every project, but the GitLab administrator must configure the system hook. System Hooks deliver MR events only, not Pipeline events; retain repository or group Pipeline webhooks if you need CI status. Project/group hooks and a System Hook may coexist. A webhook delivery returning `202` means it was acknowledged, not that an issue was linked or moved. Existing merged MRs are not retroactively replayed when you connect the hook.
@@ -106,9 +116,14 @@ Multica authenticates every delivery against the stored secret, so a webhook wit
 
 ## What gets mirrored
 
-- **Pull / merge requests**: open, closed, merged, and draft state, author, branch, and (where the provider supplies them) diff stats.
+- **Pull / merge requests**: open, closed, merged, and draft state, author, branch, and (where the provider supplies them) diff stats. A declined or superseded Bitbucket pull request counts as closed; Bitbucket sends no diff stats.
 - **Issue links**: an identifier in the title or branch links the PR to the issue, as does an identifier after a closing keyword in the body; a bare mention in the body links nothing. Once every PR linked to the issue is merged, across GitHub and self-hosted providers, the issue moves to the status the workspace chose, under the same setting and rules as [GitHub](/github-integration#when-merged-prs-move-an-issue). This page shows the same **After PRs merge, move the issue to** setting once a provider is connected.
-- **CI**: Forgejo/Gitea commit statuses and GitLab pipelines aggregate into a passed/failed/pending checks bar for the head commit.
+- **CI**: Forgejo/Gitea commit statuses, GitLab pipelines, and Bitbucket build statuses (Bitbucket Pipelines or any tool that reports a build status) aggregate into a passed/failed/pending checks bar for the head commit.
+- **Pull request URLs**: pasting a PR URL in **Link pull request** on an issue links that PR by hand, including Bitbucket `https://bitbucket.org/<workspace>/<repo>/pull-requests/<n>` URLs.
+
+### Jira keys
+
+When a workspace mirrors issues from Jira, a pull request also links an issue by its Jira key, under the same rules as an issue identifier: a branch named `feature/BA-1688-footer`, a title starting with `BA-1688`, or `Closes BA-1688` in the body links the issue mirrored from `BA-1688`. This works for GitHub pull requests too. A key that matches an issue identifier in the workspace links that issue, and a key mirrored to two issues (two connected Jira sites sharing it) links neither.
 
 ## Agents opening pull requests
 

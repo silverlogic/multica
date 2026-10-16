@@ -52,6 +52,7 @@ vi.mock("./tokens-tab", stub("TokensTab"));
 vi.mock("./workspace-tab", stub("WorkspaceTab"));
 vi.mock("./members-tab", stub("MembersTab"));
 vi.mock("./code-tab", stub("CodeTab"));
+vi.mock("./jira-tab", stub("JiraTab"));
 vi.mock("./notifications-tab", stub("NotificationsTab"));
 vi.mock("./labels-tab", stub("LabelsTab"));
 vi.mock("../../workflows/workflows-tab", stub("WorkflowsTab"));
@@ -360,7 +361,7 @@ describe("SettingsPage information architecture", () => {
     const issues = within(nav()).getByRole("region", { name: "Issues & workflow" });
     expect(within(issues).getByRole("link", { name: "Workflows" })).toBeInTheDocument();
     const connections = within(nav()).getByRole("region", { name: "Connections & extensions" });
-    for (const name of ["Code", "Messaging", "MCP servers"]) {
+    for (const name of ["Code", "Messaging", "Jira", "MCP servers"]) {
       expect(within(connections).getByRole("link", { name })).toBeInTheDocument();
     }
   });
@@ -389,6 +390,16 @@ describe("SettingsPage information architecture", () => {
     renderWithI18n(<SettingsPage />);
     expect(screen.getByText("CodeTab")).toBeInTheDocument();
     expect(screen.getByRole("link", { name: "Code" })).toHaveAttribute(
+      "aria-current",
+      "page",
+    );
+  });
+
+  it("mounts the Jira page from its tab URL", () => {
+    navigationState.search = "tab=jira";
+    renderWithI18n(<SettingsPage />);
+    expect(screen.getByText("JiraTab")).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Jira" })).toHaveAttribute(
       "aria-current",
       "page",
     );
