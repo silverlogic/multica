@@ -4,6 +4,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import {
   Bell,
   Blocks,
+  Columns3,
   CreditCard,
   FolderGit2,
   Keyboard,
@@ -17,7 +18,6 @@ import {
   Server,
   Settings,
   SlidersHorizontal,
-  SquareKanban,
   Tags,
   User,
   Users,
@@ -257,7 +257,7 @@ export function SettingsPage({ extraDeviceTabs = [] }: SettingsPageProps = {}) {
               MessagesSquare,
               <ChannelsTab />,
             ),
-            entry("jira", t(($) => $.page.tabs.jira), SquareKanban, <JiraTab />, {
+            entry("jira", t(($) => $.page.tabs.jira), Columns3, <JiraTab />, {
               adminOnly: true,
             }),
             entry("mcp", t(($) => $.page.tabs.mcp), Server, <McpTab />, {
