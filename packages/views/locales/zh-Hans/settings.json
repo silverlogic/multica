@@ -1219,7 +1219,7 @@
     "form_token_placeholder": "API 令牌",
     "form_token_hint": "在 Atlassian 账户设置中创建 API 令牌(id.atlassian.com,安全,API 令牌)。",
     "form_jql_label": "JQL 筛选器（可选）",
-    "form_jql_hint": "“立即同步”会导入匹配此 JQL 的事项。留空则导入分配给所连账号的事项。",
+    "form_jql_hint": "\"立即同步\"会导入匹配此 JQL 的事项。留空则导入分配给所连账号的事项。",
     "connect": "连接",
     "connecting": "连接中...",
     "disconnect": "断开连接",
