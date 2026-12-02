@@ -215,13 +215,27 @@ func (q *Queries) CreateTaskMessages(ctx context.Context, arg CreateTaskMessages
 	return items, nil
 }
 
-const deleteTaskMessages = `-- name: DeleteTaskMessages :exec
+const deleteTaskMessages = `-- name: DeleteTaskMessages :execrows
 DELETE FROM task_message
 WHERE task_id = $1
 `
 
-func (q *Queries) DeleteTaskMessages(ctx context.Context, taskID pgtype.UUID) error {
-	_, err := q.db.Exec(ctx, deleteTaskMessages, taskID)
+func (q *Queries) DeleteTaskMessages(ctx context.Context, taskID pgtype.UUID) (int64, error) {
+	result, err := q.db.Exec(ctx, deleteTaskMessages, taskID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const dropAutopilotRunOutput = `-- name: DropAutopilotRunOutput :exec
+UPDATE autopilot_run
+SET result = CASE WHEN jsonb_typeof(result) = 'object' THEN result - 'output' END
+WHERE id = $1 AND result IS NOT NULL
+`
+
+func (q *Queries) DropAutopilotRunOutput(ctx context.Context, id pgtype.UUID) error {
+	_, err := q.db.Exec(ctx, dropAutopilotRunOutput, id)
 	return err
 }
 
@@ -304,4 +318,185 @@ func (q *Queries) ListTaskMessagesSince(ctx context.Context, arg ListTaskMessage
 		return nil, err
 	}
 	return items, nil
+}
+
+const listTaskProgressSince = `-- name: ListTaskProgressSince :many
+SELECT seq, type, tool, content, input FROM task_message
+WHERE task_id = $1
+  AND seq > $2
+  AND type IN ('tool_use', 'thinking', 'error')
+ORDER BY seq ASC
+`
+
+type ListTaskProgressSinceParams struct {
+	TaskID   pgtype.UUID `json:"task_id"`
+	AfterSeq int32       `json:"after_seq"`
+}
+
+type ListTaskProgressSinceRow struct {
+	Seq     int32       `json:"seq"`
+	Type    string      `json:"type"`
+	Tool    pgtype.Text `json:"tool"`
+	Content pgtype.Text `json:"content"`
+	Input   []byte      `json:"input"`
+}
+
+// The rows a WeCom bubble shows while a run works: tool calls, reasoning and
+// errors past the last seq the bubble has folded in. Read by the replica that
+// holds the bubble, which is how a step reported to any replica reaches it
+// without the step's text crossing the realtime relay. Only the columns the
+// bubble renders: output (a tool's result) is the block the bubble never
+// shows, and routinely the largest column in the table.
+func (q *Queries) ListTaskProgressSince(ctx context.Context, arg ListTaskProgressSinceParams) ([]ListTaskProgressSinceRow, error) {
+	rows, err := q.db.Query(ctx, listTaskProgressSince, arg.TaskID, arg.AfterSeq)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListTaskProgressSinceRow{}
+	for rows.Next() {
+		var i ListTaskProgressSinceRow
+		if err := rows.Scan(
+			&i.Seq,
+			&i.Type,
+			&i.Tool,
+			&i.Content,
+			&i.Input,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listTaskReplyFragments = `-- name: ListTaskReplyFragments :many
+SELECT type, COALESCE(CASE WHEN type = 'text' THEN content END, '')::text AS content
+FROM task_message
+WHERE task_id = $1 AND type IN ('text', 'tool_use', 'error')
+ORDER BY seq ASC
+`
+
+type ListTaskReplyFragmentsRow struct {
+	Type    string `json:"type"`
+	Content string `json:"content"`
+}
+
+// Rebuild a Telegram placeholder without its progress when another replica
+// handles cancellation. Only prose leaves this query; tool/error rows mark
+// paragraph boundaries without loading arguments, results, or reasoning.
+func (q *Queries) ListTaskReplyFragments(ctx context.Context, taskID pgtype.UUID) ([]ListTaskReplyFragmentsRow, error) {
+	rows, err := q.db.Query(ctx, listTaskReplyFragments, taskID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListTaskReplyFragmentsRow{}
+	for rows.Next() {
+		var i ListTaskReplyFragmentsRow
+		if err := rows.Scan(&i.Type, &i.Content); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const markTaskTranscriptPurged = `-- name: MarkTaskTranscriptPurged :one
+UPDATE agent_task_queue
+SET transcript_purged_at = COALESCE(transcript_purged_at, now()),
+    transcript_purged_by = COALESCE(transcript_purged_by, $1::uuid),
+    result = CASE WHEN jsonb_typeof(result) = 'object' THEN result - 'output' END
+WHERE id = $2 AND status IN ('completed', 'failed', 'cancelled')
+RETURNING id, agent_id, issue_id, status, priority, dispatched_at, started_at, completed_at, result, error, created_at, context, runtime_id, session_id, work_dir, trigger_comment_id, chat_session_id, autopilot_run_id, attempt, max_attempts, parent_task_id, failure_reason, trigger_summary, force_fresh_session, is_leader_task, wait_reason, initiator_user_id, handoff_note, prepare_lease_expires_at, squad_id, runtime_mcp_overlay, escalation_for_task_id, fire_at, originator_user_id, runtime_connected_apps, coalesced_comment_ids, delivered_comment_ids, chat_input_task_id, chat_finalize_deferred_at, originator_source, delegated_from_task_id, retry_of_task_id, rerun_of_task_id, rule_version_id, trigger_evidence_kind, trigger_evidence_ref_id, accountable_user_id, session_rollout_missing, retired_session_id, quick_actions_disabled, regenerate_quick_actions_for, branch_name, durable_work_dir, channel_context_revision, comment_thread_id, cancelled_by_type, cancelled_by_id, cancelled_by_name, issue_snapshot, workflow_step, usage_squad_id, doc_id, doc_thread_id, doc_comment_id, transcript_purged_at, transcript_purged_by
+`
+
+type MarkTaskTranscriptPurgedParams struct {
+	PurgedBy pgtype.UUID `json:"purged_by"`
+	ID       pgtype.UUID `json:"id"`
+}
+
+// Records an admin clearing a finished run's log and drops the run's final
+// output, which is the agent's last message and so part of that log. The rest
+// of result stays: it carries the reply comment id and process-cleanup flags
+// other paths read. The status guard keeps a run that is still writing its log
+// out of reach. Clearing again keeps who cleared first, and when.
+func (q *Queries) MarkTaskTranscriptPurged(ctx context.Context, arg MarkTaskTranscriptPurgedParams) (AgentTaskQueue, error) {
+	row := q.db.QueryRow(ctx, markTaskTranscriptPurged, arg.PurgedBy, arg.ID)
+	var i AgentTaskQueue
+	err := row.Scan(
+		&i.ID,
+		&i.AgentID,
+		&i.IssueID,
+		&i.Status,
+		&i.Priority,
+		&i.DispatchedAt,
+		&i.StartedAt,
+		&i.CompletedAt,
+		&i.Result,
+		&i.Error,
+		&i.CreatedAt,
+		&i.Context,
+		&i.RuntimeID,
+		&i.SessionID,
+		&i.WorkDir,
+		&i.TriggerCommentID,
+		&i.ChatSessionID,
+		&i.AutopilotRunID,
+		&i.Attempt,
+		&i.MaxAttempts,
+		&i.ParentTaskID,
+		&i.FailureReason,
+		&i.TriggerSummary,
+		&i.ForceFreshSession,
+		&i.IsLeaderTask,
+		&i.WaitReason,
+		&i.InitiatorUserID,
+		&i.HandoffNote,
+		&i.PrepareLeaseExpiresAt,
+		&i.SquadID,
+		&i.RuntimeMcpOverlay,
+		&i.EscalationForTaskID,
+		&i.FireAt,
+		&i.OriginatorUserID,
+		&i.RuntimeConnectedApps,
+		&i.CoalescedCommentIds,
+		&i.DeliveredCommentIds,
+		&i.ChatInputTaskID,
+		&i.ChatFinalizeDeferredAt,
+		&i.OriginatorSource,
+		&i.DelegatedFromTaskID,
+		&i.RetryOfTaskID,
+		&i.RerunOfTaskID,
+		&i.RuleVersionID,
+		&i.TriggerEvidenceKind,
+		&i.TriggerEvidenceRefID,
+		&i.AccountableUserID,
+		&i.SessionRolloutMissing,
+		&i.RetiredSessionID,
+		&i.QuickActionsDisabled,
+		&i.RegenerateQuickActionsFor,
+		&i.BranchName,
+		&i.DurableWorkDir,
+		&i.ChannelContextRevision,
+		&i.CommentThreadID,
+		&i.CancelledByType,
+		&i.CancelledByID,
+		&i.CancelledByName,
+		&i.IssueSnapshot,
+		&i.WorkflowStep,
+		&i.UsageSquadID,
+		&i.DocID,
+		&i.DocThreadID,
+		&i.DocCommentID,
+		&i.TranscriptPurgedAt,
+		&i.TranscriptPurgedBy,
+	)
+	return i, err
 }

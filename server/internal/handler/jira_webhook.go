@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/multica-ai/multica/server/internal/integrations/jira"
+	"github.com/multica-ai/multica/server/internal/projectaccess"
 	"github.com/multica-ai/multica/server/internal/service"
 	db "github.com/multica-ai/multica/server/pkg/db/generated"
 	"github.com/multica-ai/multica/server/pkg/protocol"
@@ -167,7 +168,7 @@ func (h *Handler) syncJiraIssue(ctx context.Context, conn db.JiraConnection, pla
 		}
 		prefix := h.getIssuePrefix(ctx, conn.WorkspaceID)
 		resp := issueToResponse(issue, prefix)
-		h.fillStatusCategory(ctx, conn.WorkspaceID, &resp)
+		h.fillStatusCategory(ctx, conn.WorkspaceID, projectaccess.Hidden{}, &resp)
 		h.publish(protocol.EventIssueUpdated, workspaceID, "system", "", map[string]any{
 			"issue":            resp,
 			"status_changed":   statusChanged,

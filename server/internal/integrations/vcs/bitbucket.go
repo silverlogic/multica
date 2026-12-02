@@ -30,7 +30,7 @@ func (bitbucketProvider) Kind() Kind { return KindBitbucket }
 // stores: the provider has a single public site, unlike the self-hosted ones.
 const BitbucketCloudURL = "https://bitbucket.org"
 
-func (bitbucketProvider) EventKind(h http.Header) EventKind {
+func (bitbucketProvider) EventKind(h http.Header, _ []byte) EventKind {
 	switch h.Get("X-Event-Key") {
 	case "pullrequest:created", "pullrequest:updated", "pullrequest:fulfilled", "pullrequest:rejected":
 		return EventPullRequest

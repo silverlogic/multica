@@ -95,6 +95,46 @@ SELECT * FROM task_message
 WHERE task_id = $1 AND seq > $2
 ORDER BY seq ASC;
 
--- name: DeleteTaskMessages :exec
+-- name: ListTaskProgressSince :many
+-- The rows a WeCom bubble shows while a run works: tool calls, reasoning and
+-- errors past the last seq the bubble has folded in. Read by the replica that
+-- holds the bubble, which is how a step reported to any replica reaches it
+-- without the step's text crossing the realtime relay. Only the columns the
+-- bubble renders: output (a tool's result) is the block the bubble never
+-- shows, and routinely the largest column in the table.
+SELECT seq, type, tool, content, input FROM task_message
+WHERE task_id = @task_id
+  AND seq > @after_seq
+  AND type IN ('tool_use', 'thinking', 'error')
+ORDER BY seq ASC;
+
+-- name: DeleteTaskMessages :execrows
 DELETE FROM task_message
 WHERE task_id = $1;
+
+-- name: MarkTaskTranscriptPurged :one
+-- Records an admin clearing a finished run's log and drops the run's final
+-- output, which is the agent's last message and so part of that log. The rest
+-- of result stays: it carries the reply comment id and process-cleanup flags
+-- other paths read. The status guard keeps a run that is still writing its log
+-- out of reach. Clearing again keeps who cleared first, and when.
+UPDATE agent_task_queue
+SET transcript_purged_at = COALESCE(transcript_purged_at, now()),
+    transcript_purged_by = COALESCE(transcript_purged_by, sqlc.arg(purged_by)::uuid),
+    result = CASE WHEN jsonb_typeof(result) = 'object' THEN result - 'output' END
+WHERE id = @id AND status IN ('completed', 'failed', 'cancelled')
+RETURNING *;
+
+-- name: DropAutopilotRunOutput :exec
+UPDATE autopilot_run
+SET result = CASE WHEN jsonb_typeof(result) = 'object' THEN result - 'output' END
+WHERE id = @id AND result IS NOT NULL;
+
+-- name: ListTaskReplyFragments :many
+-- Rebuild a Telegram placeholder without its progress when another replica
+-- handles cancellation. Only prose leaves this query; tool/error rows mark
+-- paragraph boundaries without loading arguments, results, or reasoning.
+SELECT type, COALESCE(CASE WHEN type = 'text' THEN content END, '')::text AS content
+FROM task_message
+WHERE task_id = $1 AND type IN ('text', 'tool_use', 'error')
+ORDER BY seq ASC;

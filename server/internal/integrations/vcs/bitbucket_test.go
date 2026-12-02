@@ -58,7 +58,7 @@ func TestBitbucketEventKind(t *testing.T) {
 	for key, want := range cases {
 		h := http.Header{}
 		h.Set("X-Event-Key", key)
-		if got := p.EventKind(h); got != want {
+		if got := p.EventKind(h, nil); got != want {
 			t.Errorf("EventKind(%q) = %v, want %v", key, got, want)
 		}
 	}
